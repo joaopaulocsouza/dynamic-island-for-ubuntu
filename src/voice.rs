@@ -16,14 +16,21 @@ const MAX_RECORDING: Duration = Duration::from_secs(60);
 pub enum Stage {
     Recording { child: Child, since: Instant },
     Transcribing,
+    /// transcribed, but no agent chosen yet (global shortcut)
+    Pick(String),
     Review(String),
     Sending,
     Note(String),
 }
 
+pub enum Target {
+    Unset,
+    Agent { pane: String, title: String },
+    New { repo: String, name: String },
+}
+
 pub struct Session {
-    pub pane: String,
-    pub title: String,
+    target: Target,
     pub stage: Stage,
     /// results from a cancelled or older attempt carry an older id and are dropped
     id: u64,
@@ -108,11 +115,26 @@ fn clean(raw: &str) -> Option<String> {
 impl Session {
     #[cfg(test)]
     pub fn demo(stage: Stage) -> Self {
-        Session { pane: String::new(), title: "Remove the RAG feature".into(), stage, id: 0 }
+        Session { target: Target::Agent { pane: String::new(), title: "Remove the RAG feature".into() }, stage, id: 0 }
     }
 
-    pub fn start(pane: String, title: String, id: u64) -> Self {
-        Session { pane, title, stage: record(), id }
+    pub fn start(target: Target, id: u64) -> Self {
+        Session { target, stage: record(), id }
+    }
+
+    pub fn title(&self) -> String {
+        match &self.target {
+            Target::Unset => "Speak, then choose the agent".into(),
+            Target::Agent { title, .. } => format!("To: {title}"),
+            Target::New { name, .. } => format!("New agent in {name}"),
+        }
+    }
+
+    pub fn choose(&mut self, pane: String, title: String) {
+        if let Stage::Pick(text) = &self.stage {
+            self.stage = Stage::Review(text.clone());
+            self.target = Target::Agent { pane, title };
+        }
     }
 
     /// The main (right-hand) button. Returns false when the session is over.
@@ -126,10 +148,23 @@ impl Session {
                 });
             }
             Stage::Review(text) => {
+                let send: Box<dyn FnOnce() -> Result<(), String> + Send> = match &self.target {
+                    Target::Unset => {
+                        self.stage = Stage::Pick(text);
+                        return true;
+                    }
+                    Target::Agent { pane, .. } => {
+                        let pane = pane.clone();
+                        Box::new(move || agents::send(&pane, &text))
+                    }
+                    Target::New { repo, .. } => {
+                        let repo = repo.clone();
+                        Box::new(move || agents::create(&repo, &text))
+                    }
+                };
                 self.stage = Stage::Sending;
-                let pane = self.pane.clone();
                 thread::spawn(move || {
-                    let _ = tx.send(Ev::Voice(id, Outcome::Sent(agents::send(&pane, &text))));
+                    let _ = tx.send(Ev::Voice(id, Outcome::Sent(send())));
                 });
             }
             Stage::Note(_) => return false,
@@ -154,6 +189,7 @@ impl Session {
             return;
         }
         self.stage = match outcome {
+            Outcome::Heard(Ok(text)) if matches!(self.target, Target::Unset) => Stage::Pick(text),
             Outcome::Heard(Ok(text)) => Stage::Review(text),
             Outcome::Sent(Ok(())) => Stage::Note("Sent!".into()),
             Outcome::Heard(Err(e)) | Outcome::Sent(Err(e)) => Stage::Note(e),

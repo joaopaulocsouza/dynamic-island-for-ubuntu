@@ -3,6 +3,8 @@ use crate::{agents::Agent, voice::{Session, Stage}, config::Config, data::{Media
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use fontdue::{Font, FontSettings};
 use std::sync::OnceLock;
+mod screens;
+pub use screens::{pages_of, Alert, Detail, DetailKind};
 use tiny_skia::*;
 
 pub struct Theme {
@@ -39,9 +41,12 @@ pub enum Tab {
     Calendar,
     System,
     Agents,
+    Usage,
+    Clipboard,
+    Timer,
     Settings,
 }
-pub const TABS: [Tab; 5] = [Tab::Media, Tab::Agents, Tab::Calendar, Tab::System, Tab::Settings];
+pub const TABS: [Tab; 8] = [Tab::Media, Tab::Agents, Tab::Usage, Tab::Clipboard, Tab::Timer, Tab::Calendar, Tab::System, Tab::Settings];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -58,6 +63,18 @@ pub enum Hit {
     VoiceCancel,
     VoiceRetry,
     VoiceConfirm,
+    NewAgent,
+    Row(usize),
+    Back,
+    Allow,
+    Deny,
+    ScrollDown,
+    Focus,
+    Reply,
+    ClipClear,
+    Preset(u64),
+    TimerToggle,
+    TimerReset,
 }
 
 pub struct View<'a> {
@@ -66,6 +83,14 @@ pub struct View<'a> {
     pub stats: &'a Stats,
     pub agents: &'a [Agent],
     pub voice: Option<&'a Session>,
+    pub detail: Option<&'a Detail>,
+    pub alert: Option<&'a Alert>,
+    pub repos: Option<&'a [crate::agents::Repo]>,
+    /// (pane, title) the user can send a voice request to
+    pub choices: &'a [(String, String)],
+    pub clips: &'a [String],
+    pub timer: &'a crate::timer::Timer,
+    pub usage: &'a [crate::agents::Limit],
     pub page: usize,
     pub hover: Option<Hit>,
     pub battery: Option<(u8, bool)>,
@@ -83,13 +108,18 @@ pub fn clock_text(v: &View) -> String {
 pub fn target_size(v: &View) -> (f32, f32) {
     if v.expanded {
         let h = match TABS[v.tab] {
-            Tab::Agents => MAX_H,
+            Tab::Agents | Tab::Clipboard => MAX_H,
+            Tab::Settings => 250.0,
             Tab::Calendar => 236.0,
             _ => 210.0,
         };
         (MAX_W, h)
+    } else if v.alert.is_some() {
+        (340.0, 56.0)
     } else if v.volume.is_some() {
         (240.0, 36.0)
+    } else if v.timer.running() {
+        (120.0, 36.0)
     } else if v.media.is_some_and(|m| m.playing) {
         (210.0, 36.0)
     } else {
@@ -106,6 +136,11 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Hit> {
     let (w, h) = target_size(v);
     if !v.expanded || x < 0.0 || y < 0.0 || x > w || y > h {
         return None;
+    }
+    if !(y > h - 26.0 && !screens::modal(v)) {
+        if let Some(handled) = screens::hit(v, x, y) {
+            return handled;
+        }
     }
     if let (Tab::Agents, Some(s)) = (TABS[v.tab], v.voice) {
         return voice_buttons(&s.stage).into_iter().find(|b| (b.0..b.0 + b.1).contains(&x) && (BTN_Y..BTN_Y + BTN_H).contains(&y)).map(|b| b.3);
@@ -130,7 +165,7 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Hit> {
         }
         Tab::Agents => {
             if y < CARD_TOP {
-                return (pages(v.agents.len()) > 1 && x > w - 84.0).then_some(Hit::Page);
+                return (pages(v.agents.len()) > 1 && (w - 160.0..w - 92.0).contains(&x)).then_some(Hit::Page);
             }
             let slot = ((y - CARD_TOP) / CARD_STEP).floor() as usize;
             let cy = y - CARD_TOP - slot as f32 * CARD_STEP;
@@ -151,7 +186,7 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Hit> {
         Tab::Settings => {
             let row = ((y - 14.0) / 33.0).floor();
             let col = (x >= w / 2.0) as usize;
-            (row >= 0.0 && row < 5.0).then_some(Hit::Toggle(row as usize * 2 + col))
+            (row >= 0.0 && row < 6.0).then_some(Hit::Toggle(row as usize * 2 + col))
         }
         _ => None,
     }
@@ -169,6 +204,8 @@ pub fn toggle(cfg: &mut Config, i: usize) {
         7 => cfg.show_seconds ^= true,
         8 => cfg.fps = if cfg.fps > 30 { 30 } else { 60 },
         9 => cfg.theme = (cfg.theme + 1) % THEMES.len(),
+        10 => cfg.agent_alerts ^= true,
+        11 => cfg.clipboard ^= true,
         _ => {}
     }
 }
@@ -347,7 +384,7 @@ impl Ui {
             }
             c.ox = (c.px.width() as f32 - MAX_W) / 2.0;
             let (tw, th_h) = target_size(v);
-            match TABS[v.tab] {
+            if !screens::draw(&mut c, v, th) { match TABS[v.tab] {
                 Tab::Media => media(&mut c, v, th),
                 Tab::Calendar => calendar(&mut c, v, th),
                 Tab::System => system(&mut c, v, th),
@@ -356,19 +393,24 @@ impl Ui {
                     None => agents(&mut c, v, th),
                 },
                 Tab::Settings => settings(&mut c, v, th),
-            }
-            let talking = TABS[v.tab] == Tab::Agents && v.voice.is_some();
+                Tab::Usage | Tab::Clipboard | Tab::Timer => {}
+            } }
+            let talking = screens::modal(v);
             for i in 0..if talking { 0 } else { TABS.len() } {
                 let on = i == v.tab;
                 let cx = tw / 2.0 - (TABS.len() - 1) as f32 * 14.0 + i as f32 * 28.0;
                 let dw = if on { 16.0 } else { 6.0 };
                 c.rect(cx - dw / 2.0, th_h - 16.0, dw, 6.0, 3.0, if on { th.text } else { th.dim });
             }
+        } else if let Some(a) = v.alert {
+            screens::alert(&mut c, a, th);
         } else if let Some((vol, muted)) = v.volume {
             speaker(&mut c, th, muted);
             c.rect(46.0, 15.0, 136.0, 6.0, 3.0, th.border);
             c.rect(46.0, 15.0, (136.0 * vol.min(1.0)).max(6.0), 6.0, 3.0, if muted { th.dim } else { ACCENT });
             c.text_center(&format!("{:.0}", vol * 100.0), 208.0, 23.0, 13.0, th.text);
+        } else if v.timer.running() {
+            screens::timer_pill(&mut c, v.timer, th);
         } else if let Some(m) = v.media.filter(|m| m.playing) {
             cover(&mut c, v, m, th, 6.0, 6.0, 24.0);
             c.text_fit(&m.title, 39.0, 23.0, 13.0, th.text, 128.0);
@@ -551,10 +593,14 @@ fn agents(c: &mut Canvas, v: &View, th: &Theme) {
     let n = pages(v.agents.len());
     if n > 1 {
         if v.hover == Some(Hit::Page) {
-            c.rect(MAX_W - 78.0, 11.0, 60.0, 25.0, 12.5, th.border);
+            c.rect(MAX_W - 156.0, 11.0, 60.0, 25.0, 12.5, th.border);
         }
-        c.text_center(&format!("{} / {n}  ›", v.page + 1), MAX_W - 48.0, 28.0, 12.0, th.dim);
+        c.text_center(&format!("{} / {n}  ›", v.page + 1), MAX_W - 126.0, 28.0, 12.0, th.dim);
     }
+    c.alpha = base * if v.hover == Some(Hit::NewAgent) { 0.30 } else { 0.18 };
+    c.rect(MAX_W - 88.0, 9.0, 72.0, 27.0, 13.5, ACCENT);
+    c.alpha = base;
+    c.text_center("+ New", MAX_W - 52.0, 27.5, 12.5, th.text);
     // state counters next to the title
     let mut x = 88.0;
     for color in [0xFF9F0A, ACCENT, 0x34C759] {
@@ -638,7 +684,7 @@ fn voice_buttons(stage: &Stage) -> Vec<(f32, f32, &'static str, Hit)> {
             (254.0, 106.0, "Send", Hit::VoiceConfirm),
         ],
         Stage::Transcribing => vec![(108.0, 164.0, "Cancel", Hit::VoiceCancel)],
-        Stage::Sending => vec![],
+        Stage::Sending | Stage::Pick(_) => vec![],
         Stage::Note(_) => vec![(108.0, 164.0, "OK", Hit::VoiceConfirm)],
     }
 }
@@ -667,7 +713,7 @@ fn wrap(c: &Canvas, text: &str, size: f32, max: f32) -> Vec<String> {
 
 fn voice_panel(c: &mut Canvas, s: &Session, th: &Theme) {
     let mid = MAX_W / 2.0;
-    let to = format!("To: {}", s.title);
+    let to = s.title();
     c.text_fit(&to, 22.0, 32.0, 13.0, th.dim, MAX_W - 44.0);
     match &s.stage {
         Stage::Recording { since, .. } => {
@@ -682,6 +728,7 @@ fn voice_panel(c: &mut Canvas, s: &Session, th: &Theme) {
             c.text_center("This runs on your computer and takes a few seconds", mid, 168.0, 12.0, th.dim);
         }
         Stage::Sending => c.text_center("Sending...", mid, 150.0, 18.0, th.text),
+        Stage::Pick(_) => {}
         Stage::Review(text) => {
             let lines = wrap(c, text, 14.0, MAX_W - 48.0);
             for (i, line) in lines.iter().take(9).enumerate() {
@@ -709,7 +756,7 @@ fn voice_panel(c: &mut Canvas, s: &Session, th: &Theme) {
 fn settings(c: &mut Canvas, v: &View, th: &Theme) {
     let g = v.cfg;
     let fps = g.fps.to_string();
-    let items: [(&str, Option<bool>, &str); 10] = [
+    let items: [(&str, Option<bool>, &str); 12] = [
         ("Animations", Some(g.animations), ""),
         ("Shadow", Some(g.shadow), ""),
         ("Transparency", Some(g.transparency), ""),
@@ -720,6 +767,8 @@ fn settings(c: &mut Canvas, v: &View, th: &Theme) {
         ("Seconds", Some(g.show_seconds), ""),
         ("FPS", None, &fps),
         ("Theme", None, THEMES[g.theme].name),
+        ("Agent alerts", Some(g.agent_alerts), ""),
+        ("Clipboard", Some(g.clipboard), ""),
     ];
     for (i, (label, on, value)) in items.into_iter().enumerate() {
         let x = 20.0 + (i % 2) as f32 * 178.0;
@@ -742,12 +791,17 @@ fn settings(c: &mut Canvas, v: &View, th: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{agents::{Limit, Repo}, timer::Timer};
     use std::{sync::Arc, time::Instant};
 
     #[test]
     fn calendar_grid() {
         assert_eq!(month_grid(2026, 12), (2, 31));
         assert_eq!(month_grid(2028, 2), (2, 29));
+    }
+
+    fn tab(t: Tab) -> usize {
+        TABS.iter().position(|x| *x == t).unwrap()
     }
 
     /// Renders every state; set SNAP_DIR to also get PNGs to look at.
@@ -774,6 +828,7 @@ mod tests {
             title: title.into(),
             project: "my-project".into(),
             activity: activity.into(),
+            prompt: String::new(),
             state: state.into(),
             since_ms: Some(Local::now().timestamp_millis() - secs * 1000),
             path: Some("/tmp".into()),
@@ -785,52 +840,99 @@ mod tests {
             agent("gemini", "Landing page copy", "Updated the hero text", "done", 7300),
             agent("opencode", "Fourth agent, on page two", "", "done", 90000),
         ];
-        let cases = [
-            ("idle", false, 0, None, None),
-            ("volume", false, 0, None, Some((0.65, false))),
-            ("playing", false, 0, Some(&m), None),
-            ("media", true, 0, Some(&m), None),
-            ("calendar", true, 2, None, None),
-            ("system", true, 3, None, None),
-            ("agents", true, 1, None, None),
-            ("agents-again", true, 1, None, None),
-            ("settings", true, 4, None, None),
+        let timer = Timer::new(25);
+        let mut running = Timer::new(25);
+        running.toggle(Instant::now());
+        let limits = [
+            Limit { provider: "claude".into(), label: "Claude, 5 hours".into(), used: 29.0, resets: "1:30 PM".into() },
+            Limit { provider: "claude".into(), label: "Claude, this week".into(), used: 81.0, resets: "Mon 9:00 PM".into() },
+            Limit { provider: "codex".into(), label: "Codex, 5 hours".into(), used: 94.0, resets: "Sat 9:22 AM".into() },
         ];
-        for (name, expanded, tab, media, volume) in cases {
-            let hover = (name == "agents").then_some(Hit::Agent(1));
-            let v = View { cfg: &cfg, media, stats: &stats, agents: &list, voice: None, page: 0, hover, battery: Some((76, false)), volume, expanded, tab, now: Local::now(), t: 1.0 };
-            let (w, h) = target_size(&v);
+        let clips = ["cargo run --release".to_owned(), "https://github.com/example/project".to_owned(), "Meeting moved to 3pm on Friday".to_owned()];
+        let repos = [Repo { id: "1".into(), name: "my-website".into() }, Repo { id: "2".into(), name: "api-server".into() }];
+        let choices = [("a".to_owned(), "Remove the RAG feature".to_owned()), ("b".to_owned(), "Landing page copy".to_owned())];
+        let alert = Alert { pane: None, kind: "claude".into(), title: "Remove the RAG feature".into(), message: "Needs you · my-project".into(), color: 0xFF9F0A };
+        let detail = |kind, text: &str| {
+            let mut d = Detail { id: 0, pane: String::new(), title: "Remove the RAG feature".into(), kind: DetailKind::Loading, text: String::new(), lines: vec![], scroll: 0, seen_end: false };
+            d.set(&ui, kind, text.into());
+            d
+        };
+        let perm = detail(DetailKind::Permission, "Bash command\nRun the database migration\nnpm run db:migrate -- --env staging\nDo you want to proceed?");
+        let reply = detail(DetailKind::Reply, "I removed the RAG feature from the app.\n\nThe search button is hidden, the three API calls are behind a flag, and the tests pass. Nothing was deleted, so you can turn it back on later.");
+        let pick = Session::demo(Stage::Pick("Run the tests again and fix what fails".into()));
+        let review = Session::demo(Stage::Review("Run the tests again and fix whatever is failing in the login page. When you are done, open a pull request.".into()));
+
+        let base = View {
+            cfg: &cfg, media: None, stats: &stats, agents: &list, voice: None, detail: None, alert: None,
+            repos: None, choices: &choices, clips: &clips, timer: &timer, usage: &limits,
+            page: 0, hover: None, battery: Some((76, false)), volume: None, expanded: true, tab: 0, now: Local::now(), t: 1.0,
+        };
+        let on = |t: Tab| View { tab: tab(t), ..base };
+        let cases = [
+            ("idle", View { expanded: false, ..base }),
+            ("volume", View { expanded: false, volume: Some((0.65, false)), ..base }),
+            ("playing", View { expanded: false, media: Some(&m), ..base }),
+            ("alert", View { expanded: false, alert: Some(&alert), ..base }),
+            ("timer-pill", View { expanded: false, timer: &running, ..base }),
+            ("media", View { media: Some(&m), ..base }),
+            ("agents", View { hover: Some(Hit::Agent(1)), ..on(Tab::Agents) }),
+            ("approve", View { detail: Some(&perm), ..on(Tab::Agents) }),
+            ("reply", View { detail: Some(&reply), ..on(Tab::Agents) }),
+            ("new-agent", View { repos: Some(&repos), ..on(Tab::Agents) }),
+            ("pick", View { voice: Some(&pick), ..on(Tab::Agents) }),
+            ("voice", View { voice: Some(&review), ..on(Tab::Agents) }),
+            ("usage", on(Tab::Usage)),
+            ("clipboard", on(Tab::Clipboard)),
+            ("timer", on(Tab::Timer)),
+            ("calendar", on(Tab::Calendar)),
+            ("system", on(Tab::System)),
+            ("settings", on(Tab::Settings)),
+        ];
+        for (name, v) in &cases {
+            let (w, h) = target_size(v);
             let mut px = Pixmap::new((MAX_W + 2.0 * PAD) as u32, (MAX_H + 2.0 * PAD) as u32).unwrap();
-            ui.draw(&mut px, &v, w, h);
+            ui.draw(&mut px, v, w, h);
             assert!(px.pixels().iter().any(|p| p.alpha() > 200), "{name} drew nothing");
             if let Ok(dir) = std::env::var("SNAP_DIR") {
                 px.save_png(format!("{dir}/{name}.png")).unwrap();
             }
         }
-        if let Ok(dir) = std::env::var("SNAP_DIR") {
-            let s = Session::demo(Stage::Review("Run the tests again and fix whatever is failing in the login page. When you are done, open a pull request.".into()));
-            let v = View { cfg: &cfg, media: None, stats: &stats, agents: &list, voice: Some(&s), page: 0, hover: None, battery: None, volume: None, expanded: true, tab: 1, now: Local::now(), t: 0.0 };
-            let mut px = Pixmap::new((MAX_W + 2.0 * PAD) as u32, (MAX_H + 2.0 * PAD) as u32).unwrap();
-            ui.draw(&mut px, &v, MAX_W, MAX_H);
-            px.save_png(format!("{dir}/voice.png")).unwrap();
-        }
-        let stats = Stats::default();
-        let v = View { cfg: &cfg, media: Some(&m), stats: &stats, agents: &list, voice: None, page: 0, hover: None, battery: None, volume: None, expanded: true, tab: 0, now: Local::now(), t: 0.0 };
+
+        let v = View { media: Some(&m), ..base };
         assert_eq!(hit(&v, 190.0, 150.0), Some(Hit::PlayPause));
         assert_eq!(hit(&v, 254.0, 150.0), Some(Hit::Next));
         assert_eq!(hit(&v, 190.0, 114.0), Some(Hit::Seek));
-        assert_eq!(hit(&v, 250.0, 200.0), Some(Hit::Tab(4)));
-        let v = View { tab: 1, ..v };
+        assert_eq!(hit(&v, 288.0, 200.0), Some(Hit::Tab(7)));
+        let v = on(Tab::Agents);
         assert_eq!(hit(&v, 100.0, 60.0), Some(Hit::Agent(0)));
-        assert_eq!(hit(&v, 100.0, 140.0), Some(Hit::Agent(1)));
         assert_eq!(hit(&v, 345.0, 58.0), Some(Hit::Mic(0)));
         assert_eq!(hit(&v, 345.0, 95.0), Some(Hit::Folder(0)));
-        assert_eq!(hit(&v, 340.0, 20.0), Some(Hit::Page));
-        let p2 = View { page: 1, ..v };
-        assert_eq!(hit(&p2, 100.0, 60.0), Some(Hit::Agent(3)));
-        assert_eq!(hit(&p2, 100.0, 140.0), None);
-        let v = View { tab: 4, ..v };
+        assert_eq!(hit(&v, 250.0, 20.0), Some(Hit::Page));
+        assert_eq!(hit(&v, 330.0, 20.0), Some(Hit::NewAgent));
+        let v = View { detail: Some(&perm), ..on(Tab::Agents) };
+        assert_eq!(hit(&v, 300.0, 270.0), Some(Hit::Allow));
+        assert_eq!(hit(&v, 190.0, 270.0), Some(Hit::Deny));
+        assert_eq!(hit(&v, 100.0, 60.0), None);
+        // a command that doesn't fit cannot be allowed before it was scrolled through
+        let mut long = detail(DetailKind::Permission, &format!("Bash command\n{}\nDo you want to proceed?", "echo step\n".repeat(30)));
+        let v = View { detail: Some(&long), ..on(Tab::Agents) };
+        assert_eq!(hit(&v, 300.0, 270.0), Some(Hit::ScrollDown));
+        long.scroll_by(999);
+        let v = View { detail: Some(&long), ..on(Tab::Agents) };
+        assert_eq!(hit(&v, 300.0, 270.0), Some(Hit::Allow));
+        let v = View { voice: Some(&pick), ..on(Tab::Agents) };
+        assert_eq!(hit(&v, 100.0, 100.0), Some(Hit::Row(1)));
+        assert_eq!(hit(&v, 190.0, 270.0), Some(Hit::VoiceCancel));
+        let v = on(Tab::Clipboard);
+        assert_eq!(hit(&v, 100.0, 60.0), Some(Hit::Row(0)));
+        assert_eq!(hit(&v, 340.0, 25.0), Some(Hit::ClipClear));
+        let v = on(Tab::Timer);
+        assert_eq!(hit(&v, 120.0, 120.0), Some(Hit::Preset(15)));
+        assert_eq!(hit(&v, 120.0, 160.0), Some(Hit::TimerToggle));
+        let v = on(Tab::Settings);
         assert_eq!(hit(&v, 300.0, 31.0), Some(Hit::Toggle(1)));
+        assert_eq!(hit(&v, 300.0, 196.0), Some(Hit::Toggle(11)));
+        drop(cases);
         toggle(&mut cfg, 1);
         assert!(!cfg.shadow);
     }
