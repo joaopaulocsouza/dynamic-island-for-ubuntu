@@ -14,6 +14,9 @@ pub struct Config {
     pub show_seconds: bool,
     pub agent_alerts: bool,
     pub clipboard: bool,
+    /// listen for `wake_phrase` and open the voice panel (microphone stays open while idle)
+    pub wake_word: bool,
+    pub wake_phrase: String,
     pub fps: u32,
     pub theme: usize,
     pub offset_x: i32,
@@ -33,6 +36,8 @@ impl Default for Config {
             show_seconds: false,
             agent_alerts: true,
             clipboard: true,
+            wake_word: false,
+            wake_phrase: "hey island".into(),
             fps: 60,
             theme: 0,
             offset_x: 0,

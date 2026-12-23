@@ -9,6 +9,7 @@ mod shortcut;
 mod timer;
 mod ui;
 mod voice;
+mod wake;
 
 use std::{
     collections::HashMap,
@@ -646,6 +647,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     agents::thread(tx.clone(), agents_on.clone(), alerts_on.clone());
     agents::usage_thread(tx.clone(), usage_on.clone());
     clipboard::thread(tx.clone(), clip_on.clone());
+    let wake_on = Arc::new(AtomicBool::new(false));
+    if cfg.wake_word {
+        wake::thread(tx.clone(), wake_on.clone(), cfg.wake_phrase.clone());
+    }
     {
         let conn = conn.clone();
         let tx = tx.clone();
@@ -739,6 +744,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         usage_on.store(on(Tab::Usage), Ordering::Relaxed);
         alerts_on.store(app.cfg.agent_alerts, Ordering::Relaxed);
         clip_on.store(app.cfg.clipboard, Ordering::Relaxed);
+        wake_on.store(app.cfg.wake_word && app.talk.is_none(), Ordering::Relaxed);
         want_art.store(app.cfg.album_art, Ordering::Relaxed);
         if app.expanded && !was_expanded {
             conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
