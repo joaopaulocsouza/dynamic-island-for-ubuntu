@@ -113,7 +113,7 @@ Use the Settings tab (last dot), or edit `~/.config/dynamic-island/config.toml` 
 | `volume_popup` | `true` | Show volume changes in the island | |
 | `agent_alerts` | `true` | Alerts from your agents; checks Orca every 10s, about 6% of one core on an i7-5500U | `false` |
 | `clipboard` | `true` | Keep the last 10 copied texts | |
-| `wake_word` | `false` | Say the wake phrase to open the voice panel. The microphone stays open while idle, and speech is recognized on your computer. Needs voice set up | |
+| `wake_word` | `false` | Also a toggle in Settings. Say the wake phrase to open the voice panel. The microphone stays open while idle, and speech is recognized on your computer. Needs voice set up | |
 | `wake_phrase` | `"hey island"` | The phrase to listen for, in any language whisper knows | |
 | `expand_on_hover` | `true` | Open on hover instead of on click | |
 | `show_seconds` | `false` | Seconds in the clock | |

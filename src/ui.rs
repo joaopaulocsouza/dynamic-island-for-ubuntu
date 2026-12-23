@@ -117,7 +117,7 @@ pub fn target_size(v: &View) -> (f32, f32) {
     if v.expanded {
         let h = match TABS[v.tab] {
             Tab::Agents | Tab::Clipboard | Tab::Chat | Tab::Research | Tab::Plan => MAX_H,
-            Tab::Settings => 250.0,
+            Tab::Settings => 272.0,
             Tab::Calendar => 236.0,
             _ => 210.0,
         };
@@ -194,7 +194,7 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Hit> {
         Tab::Settings => {
             let row = ((y - 14.0) / 33.0).floor();
             let col = (x >= w / 2.0) as usize;
-            (row >= 0.0 && row < 6.0).then_some(Hit::Toggle(row as usize * 2 + col))
+            (row >= 0.0 && row < 7.0 && row as usize * 2 + col < 13).then_some(Hit::Toggle(row as usize * 2 + col))
         }
         _ => None,
     }
@@ -214,6 +214,7 @@ pub fn toggle(cfg: &mut Config, i: usize) {
         9 => cfg.theme = (cfg.theme + 1) % THEMES.len(),
         10 => cfg.agent_alerts ^= true,
         11 => cfg.clipboard ^= true,
+        12 => cfg.wake_word ^= true,
         _ => {}
     }
 }
@@ -795,7 +796,7 @@ fn voice_panel(c: &mut Canvas, s: &Session, th: &Theme) {
 fn settings(c: &mut Canvas, v: &View, th: &Theme) {
     let g = v.cfg;
     let fps = g.fps.to_string();
-    let items: [(&str, Option<bool>, &str); 12] = [
+    let items: [(&str, Option<bool>, &str); 13] = [
         ("Animations", Some(g.animations), ""),
         ("Shadow", Some(g.shadow), ""),
         ("Transparency", Some(g.transparency), ""),
@@ -808,6 +809,7 @@ fn settings(c: &mut Canvas, v: &View, th: &Theme) {
         ("Theme", None, THEMES[g.theme].name),
         ("Agent alerts", Some(g.agent_alerts), ""),
         ("Clipboard", Some(g.clipboard), ""),
+        ("Wake word", Some(g.wake_word), ""),
     ];
     for (i, (label, on, value)) in items.into_iter().enumerate() {
         let x = 20.0 + (i % 2) as f32 * 178.0;
@@ -953,6 +955,9 @@ mod tests {
         assert_eq!(hit(&v, 254.0, 150.0), Some(Hit::Next));
         assert_eq!(hit(&v, 190.0, 114.0), Some(Hit::Seek));
         assert_eq!(hit(&v, 330.0, 200.0), Some(Hit::Tab(10)));
+        let v = on(Tab::Settings);
+        assert_eq!(hit(&v, 40.0, 222.0), Some(Hit::Toggle(12)));
+        assert_eq!(hit(&v, 250.0, 222.0), None);
         let v = View { ask: Some(&answer), ..on(Tab::Chat) };
         assert_eq!(hit(&v, 340.0, 20.0), Some(Hit::AskMic));
         assert_eq!(hit(&v, 250.0, 20.0), Some(Hit::AskClear));

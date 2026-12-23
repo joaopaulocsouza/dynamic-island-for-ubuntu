@@ -648,9 +648,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     agents::usage_thread(tx.clone(), usage_on.clone());
     clipboard::thread(tx.clone(), clip_on.clone());
     let wake_on = Arc::new(AtomicBool::new(false));
-    if cfg.wake_word {
-        wake::thread(tx.clone(), wake_on.clone(), cfg.wake_phrase.clone());
-    }
+    // always started: it sleeps until the Settings toggle (or the config) turns the wake word on
+    wake::thread(tx.clone(), wake_on.clone(), cfg.wake_phrase.clone());
     {
         let conn = conn.clone();
         let tx = tx.clone();
