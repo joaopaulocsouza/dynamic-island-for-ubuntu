@@ -1,6 +1,7 @@
 //! Dynamic Island for Ubuntu. An override-redirect X11 window (runs through XWayland on
 //! GNOME, which gives Wayland clients no way to position themselves or stay on top).
 mod agents;
+mod claude;
 mod clipboard;
 mod config;
 mod data;
@@ -21,7 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tiny_skia::Pixmap;
-use ui::{Alert, Detail, DetailKind, Hit, Tab, View, MAX_H, MAX_W, PAD, TABS};
+use claude::Mode;
+use ui::{Alert, Ask, Detail, DetailKind, Hit, Tab, View, MAX_H, MAX_W, PAD, TABS};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -44,6 +46,7 @@ pub enum Ev {
     Repos(Vec<agents::Repo>),
     Usage(Vec<agents::Limit>),
     Clip(String),
+    Asked(Mode, Result<String, String>),
     VoiceKey,
 }
 
@@ -66,6 +69,8 @@ struct App {
     clips: Vec<String>,
     timer: timer::Timer,
     usage: Vec<agents::Limit>,
+    /// Chat, Research and Plan, indexed by Mode
+    asks: [Ask; 3],
     talk: Option<voice::Session>,
     next_id: u64,
     expanded: bool,
@@ -97,6 +102,7 @@ impl App {
             clips: &self.clips,
             timer: &self.timer,
             usage: &self.usage,
+            ask: self.ask_mode().map(|m| &self.asks[m as usize]),
             page: self.page,
             hover: self.hover,
             battery: self.battery,
@@ -106,6 +112,33 @@ impl App {
             now: chrono::Local::now(),
             t: self.start.elapsed().as_secs_f32(),
         }
+    }
+
+    fn ask_mode(&self) -> Option<Mode> {
+        match TABS[self.tab] {
+            Tab::Chat => Some(Mode::Chat),
+            Tab::Research => Some(Mode::Research),
+            Tab::Plan => Some(Mode::Plan),
+            _ => None,
+        }
+    }
+
+    fn send_ask(&mut self, mode: Mode, text: String) {
+        let a = &mut self.asks[mode as usize];
+        // shortcut: only the last 10 messages are sent; raise it if long chats lose context
+        if a.history.len() > 10 {
+            a.history.drain(..a.history.len() - 10);
+        }
+        // the API wants the conversation to start with the user
+        while a.history.first().is_some_and(|m| !m.0) {
+            a.history.remove(0);
+        }
+        a.history.push((true, text.clone()));
+        a.prompt = text;
+        a.busy = true;
+        a.lines.clear();
+        let (history, tx) = (a.history.clone(), self.tx.clone());
+        thread::spawn(move || drop(tx.send(Ev::Asked(mode, claude::ask(mode, &history)))));
     }
 
     fn id(&mut self) -> u64 {
@@ -298,9 +331,29 @@ impl App {
                 }
             }
             Hit::VoiceConfirm => {
-                let tx = self.tx.clone();
-                if self.talk.as_mut().is_some_and(|t| !t.confirm(&tx)) {
+                if let Some((mode, text)) = self.talk.as_ref().and_then(|t| t.ask_text()) {
                     self.end_talk();
+                    self.send_ask(mode, text);
+                } else {
+                    let tx = self.tx.clone();
+                    if self.talk.as_mut().is_some_and(|t| !t.confirm(&tx)) {
+                        self.end_talk();
+                    }
+                }
+            }
+            Hit::AskMic => {
+                if let Some(m) = self.ask_mode() {
+                    self.talk_to(voice::Target::Ask(m));
+                }
+            }
+            Hit::AskClear => {
+                if let Some(m) = self.ask_mode() {
+                    self.asks[m as usize] = Ask::default();
+                }
+            }
+            Hit::AskScroll => {
+                if let Some(m) = self.ask_mode() {
+                    self.asks[m as usize].scroll_page();
                 }
             }
         }
@@ -360,6 +413,21 @@ impl App {
                     self.repos = Some(r);
                     self.dirty = true;
                 }
+            }
+            Ev::Asked(mode, result) => {
+                let a = &mut self.asks[mode as usize];
+                a.busy = false;
+                match result {
+                    Ok(text) => {
+                        a.show(&self.ui, &text);
+                        a.history.push((false, text));
+                    }
+                    Err(e) => {
+                        a.history.pop();
+                        a.show(&self.ui, &e);
+                    }
+                }
+                self.dirty = true;
             }
             Ev::Clip(text) => {
                 if self.cfg.clipboard {
@@ -610,6 +678,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         clips: vec![],
         timer: timer::Timer::new(25),
         usage: vec![],
+        asks: Default::default(),
         talk: None,
         next_id: 0,
         expanded: false,

@@ -1,6 +1,6 @@
 //! Voice prompts: record with pw-record, transcribe locally with whisper.cpp,
 //! let the user review the text, then send it to an agent through Orca.
-use crate::{agents, Ev};
+use crate::{agents, claude::Mode, Ev};
 use std::{
     fs,
     os::unix::process::CommandExt,
@@ -27,6 +27,8 @@ pub enum Target {
     Unset,
     Agent { pane: String, title: String },
     New { repo: String, name: String },
+    /// a question for Claude (Chat, Research or Plan tab)
+    Ask(Mode),
 }
 
 pub struct Session {
@@ -127,6 +129,7 @@ impl Session {
             Target::Unset => "Speak, then choose the agent".into(),
             Target::Agent { title, .. } => format!("To: {title}"),
             Target::New { name, .. } => format!("New agent in {name}"),
+            Target::Ask(m) => format!("{}  ·  ask Claude", m.name()),
         }
     }
 
@@ -134,6 +137,14 @@ impl Session {
         if let Stage::Pick(text) = &self.stage {
             self.stage = Stage::Review(text.clone());
             self.target = Target::Agent { pane, title };
+        }
+    }
+
+    /// The reviewed text of a question for Claude, ready to send.
+    pub fn ask_text(&self) -> Option<(Mode, String)> {
+        match (&self.target, &self.stage) {
+            (Target::Ask(m), Stage::Review(t)) => Some((*m, t.clone())),
+            _ => None,
         }
     }
 
@@ -151,6 +162,11 @@ impl Session {
                 let send: Box<dyn FnOnce() -> Result<(), String> + Send> = match &self.target {
                     Target::Unset => {
                         self.stage = Stage::Pick(text);
+                        return true;
+                    }
+                    // main.rs sends these itself (see ask_text)
+                    Target::Ask(_) => {
+                        self.stage = Stage::Review(text);
                         return true;
                     }
                     Target::Agent { pane, .. } => {

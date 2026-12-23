@@ -82,7 +82,44 @@ fn wrap_block(font: &Font, text: &str, size: f32, max: f32) -> Vec<String> {
 }
 
 pub fn modal(v: &View) -> bool {
-    TABS[v.tab] == Tab::Agents && (v.voice.is_some() || v.detail.is_some() || v.repos.is_some())
+    match TABS[v.tab] {
+        Tab::Agents => v.voice.is_some() || v.detail.is_some() || v.repos.is_some(),
+        t => is_ask(t) && v.voice.is_some(),
+    }
+}
+
+pub fn is_ask(t: Tab) -> bool {
+    matches!(t, Tab::Chat | Tab::Research | Tab::Plan)
+}
+
+/// Tabs where a voice session is drawn and its buttons work.
+pub fn hosts_voice(t: Tab) -> bool {
+    t == Tab::Agents || is_ask(t)
+}
+
+/// One Chat / Research / Plan tab: the last question and a scrollable answer.
+#[derive(Default)]
+pub struct Ask {
+    pub history: Vec<(bool, String)>,
+    pub prompt: String,
+    pub lines: Vec<String>,
+    pub scroll: usize,
+    pub busy: bool,
+}
+
+const ASK_VISIBLE: usize = 10;
+
+impl Ask {
+    pub fn show(&mut self, ui: &Ui, text: &str) {
+        self.lines = wrap_block(&ui.font, text, 12.0, MAX_W - 48.0);
+        self.scroll = 0;
+    }
+
+    /// Scrolls a page down, back to the top after the end.
+    pub fn scroll_page(&mut self) {
+        let max = self.lines.len().saturating_sub(ASK_VISIBLE);
+        self.scroll = if self.scroll >= max { 0 } else { (self.scroll + ASK_VISIBLE - 2).min(max) };
+    }
 }
 
 pub fn pages_of(items: usize) -> usize {
@@ -156,6 +193,21 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Option<Hit>> {
                 });
             }
             Some(row_at(v, v.clips.len(), y))
+        }
+        t if is_ask(t) => {
+            if v.voice.is_some() {
+                return None; // the voice buttons are handled in ui.rs
+            }
+            if y < CARD_TOP {
+                return Some(if (MAX_W - 92.0..MAX_W - 14.0).contains(&x) {
+                    Some(Hit::AskMic)
+                } else if (MAX_W - 160.0..MAX_W - 96.0).contains(&x) && v.ask.is_some_and(|a| !a.history.is_empty()) {
+                    Some(Hit::AskClear)
+                } else {
+                    None
+                });
+            }
+            Some(v.ask.is_some_and(|a| a.lines.len() > ASK_VISIBLE).then_some(Hit::AskScroll))
         }
         Tab::Timer => {
             if (108.0..138.0).contains(&y) {
@@ -242,6 +294,13 @@ pub fn draw(c: &mut Canvas, v: &View, th: &Theme) -> bool {
             usage(c, v.usage, th);
             true
         }
+        t if is_ask(t) => match (v.voice, v.ask) {
+            (None, Some(a)) => {
+                ask_tab(c, v, a, t, th);
+                true
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -264,6 +323,42 @@ fn detail(c: &mut Canvas, d: &Detail, th: &Theme) {
         }
     }
     buttons(c, th, &detail_buttons(d));
+}
+
+fn ask_tab(c: &mut Canvas, v: &View, a: &Ask, tab: Tab, th: &Theme) {
+    let (title, hint) = match tab {
+        Tab::Research => ("Research", "Press Speak, then name a topic"),
+        Tab::Plan => ("Plan", "Press Speak, then describe a goal"),
+        _ => ("Chat", "Press Speak and ask me anything"),
+    };
+    let base = c.alpha;
+    c.text(title, 22.0, 29.0, 16.0, th.text);
+    if !a.history.is_empty() {
+        c.text_center("Clear", MAX_W - 128.0, 28.0, 12.0, th.dim);
+    }
+    c.alpha = base * if v.hover == Some(Hit::AskMic) { 0.30 } else { 0.18 };
+    c.rect(MAX_W - 88.0, 9.0, 72.0, 27.0, 13.5, ACCENT);
+    c.alpha = base;
+    c.text_center("Speak", MAX_W - 52.0, 27.5, 12.5, th.text);
+    if a.busy {
+        let msg = if tab == Tab::Research { "Searching the web..." } else { "Thinking..." };
+        c.text_center(msg, MAX_W / 2.0, 150.0, 15.0, th.dim);
+        return;
+    }
+    if a.lines.is_empty() {
+        c.text_center(hint, MAX_W / 2.0, 150.0, 14.0, th.dim);
+        return;
+    }
+    c.text_fit(&a.prompt, 24.0, 58.0, 12.0, th.dim, MAX_W - 48.0);
+    for (i, line) in a.lines.iter().skip(a.scroll).take(ASK_VISIBLE).enumerate() {
+        c.text(line, 24.0, 80.0 + i as f32 * LINE_H, 12.0, th.text);
+    }
+    if a.lines.len() > ASK_VISIBLE {
+        let track = ASK_VISIBLE as f32 * LINE_H;
+        let h = (track * ASK_VISIBLE as f32 / a.lines.len() as f32).max(16.0);
+        let y = 68.0 + (track - h) * a.scroll as f32 / (a.lines.len() - ASK_VISIBLE) as f32;
+        c.rect(MAX_W - 14.0, y, 4.0, h, 2.0, th.dim);
+    }
 }
 
 fn clipboard(c: &mut Canvas, v: &View, th: &Theme) {

@@ -46,6 +46,7 @@ CPU-rendered, no GTK, no Electron, no GPU. About 12 MB of RAM and ~0% CPU while 
 - **Voice requests**: from a card, or from anywhere with `Super+Alt+Space`. Speech is recognized
   on your computer with whisper.cpp, and nothing is sent until you press Send
 - **Usage**: how much of your Claude and Codex limits is left, as reported by Orca
+- **Chat, Research and Plan**: ask Claude by voice and read the answer in the island. Research searches the web
 - **Clipboard history**: your last 10 copied texts, in memory only
 - **Focus timer** that counts down in the pill
 - **Calendar**, **system monitor**, **volume popup**, 8 themes and a toggle for every effect
@@ -74,18 +75,26 @@ To add the global voice shortcut (`Super+Alt+Space`, GNOME):
 dynamic-island --install-shortcut
 ```
 
-To start it on login:
+To install it, add it to the app menu with its icon, and start it on every login:
 
 ```sh
-mkdir -p ~/.config/autostart
-printf '[Desktop Entry]\nType=Application\nName=Dynamic Island\nExec=%s/.cargo/bin/dynamic-island\n' "$HOME" \
-  > ~/.config/autostart/dynamic-island.desktop
+./install.sh
 ```
+
+The Chat, Research and Plan tabs need an Anthropic API key and voice set up (see above):
+
+```sh
+mkdir -p ~/.config/dynamic-island
+echo 'sk-ant-...' > ~/.config/dynamic-island/anthropic_key
+chmod 600 ~/.config/dynamic-island/anthropic_key
+```
+
+`ANTHROPIC_API_KEY` also works, but a login start does not see your shell's variables.
 
 ## Use
 
 - Hover the island to open it (or click, if "Open on hover" is off).
-- Scroll, or click the dots, to switch tabs: Music, Agents, Usage, Clipboard, Timer, Calendar, System, Settings.
+- Scroll, or click the dots, to switch tabs: Music, Agents, Chat, Research, Plan, Usage, Clipboard, Timer, Calendar, System, Settings.
 - Move the mouse away to close it.
 - Quit with `pkill -x dynamic-island`.
 
@@ -117,6 +126,7 @@ Use the Settings tab (last dot), or edit `~/.config/dynamic-island/config.toml` 
 - `src/data.rs`: media, volume, system stats, battery
 - `src/agents.rs`: running AI agents (Orca CLI + `/proc`)
 - `src/voice.rs`: microphone recording and local speech-to-text
+- `src/claude.rs`: Chat, Research and Plan requests to the Claude API (through curl)
 - `src/clipboard.rs`, `src/timer.rs`, `src/shortcut.rs`: clipboard history, focus timer, global shortcut
 - `src/config.rs`: settings file
 

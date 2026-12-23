@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate};
 use fontdue::{Font, FontSettings};
 use std::sync::OnceLock;
 mod screens;
-pub use screens::{pages_of, Alert, Detail, DetailKind};
+pub use screens::{pages_of, Alert, Ask, Detail, DetailKind};
 use tiny_skia::*;
 
 pub struct Theme {
@@ -41,12 +41,15 @@ pub enum Tab {
     Calendar,
     System,
     Agents,
+    Chat,
+    Research,
+    Plan,
     Usage,
     Clipboard,
     Timer,
     Settings,
 }
-pub const TABS: [Tab; 8] = [Tab::Media, Tab::Agents, Tab::Usage, Tab::Clipboard, Tab::Timer, Tab::Calendar, Tab::System, Tab::Settings];
+pub const TABS: [Tab; 11] = [Tab::Media, Tab::Agents, Tab::Chat, Tab::Research, Tab::Plan, Tab::Usage, Tab::Clipboard, Tab::Timer, Tab::Calendar, Tab::System, Tab::Settings];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -75,6 +78,9 @@ pub enum Hit {
     Preset(u64),
     TimerToggle,
     TimerReset,
+    AskMic,
+    AskClear,
+    AskScroll,
 }
 
 pub struct View<'a> {
@@ -91,6 +97,8 @@ pub struct View<'a> {
     pub clips: &'a [String],
     pub timer: &'a crate::timer::Timer,
     pub usage: &'a [crate::agents::Limit],
+    /// the Chat / Research / Plan state when one of those tabs is showing
+    pub ask: Option<&'a Ask>,
     pub page: usize,
     pub hover: Option<Hit>,
     pub battery: Option<(u8, bool)>,
@@ -108,7 +116,7 @@ pub fn clock_text(v: &View) -> String {
 pub fn target_size(v: &View) -> (f32, f32) {
     if v.expanded {
         let h = match TABS[v.tab] {
-            Tab::Agents | Tab::Clipboard => MAX_H,
+            Tab::Agents | Tab::Clipboard | Tab::Chat | Tab::Research | Tab::Plan => MAX_H,
             Tab::Settings => 250.0,
             Tab::Calendar => 236.0,
             _ => 210.0,
@@ -142,7 +150,7 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Hit> {
             return handled;
         }
     }
-    if let (Tab::Agents, Some(s)) = (TABS[v.tab], v.voice) {
+    if let (true, Some(s)) = (screens::hosts_voice(TABS[v.tab]), v.voice) {
         return voice_buttons(&s.stage).into_iter().find(|b| (b.0..b.0 + b.1).contains(&x) && (BTN_Y..BTN_Y + BTN_H).contains(&y)).map(|b| b.3);
     }
     if y > h - 26.0 {
@@ -392,6 +400,11 @@ impl Ui {
                     Some(s) => voice_panel(&mut c, s, th),
                     None => agents(&mut c, v, th),
                 },
+                Tab::Chat | Tab::Research | Tab::Plan => {
+                    if let Some(s) = v.voice {
+                        voice_panel(&mut c, s, th);
+                    }
+                }
                 Tab::Settings => settings(&mut c, v, th),
                 Tab::Usage | Tab::Clipboard | Tab::Timer => {}
             } }
@@ -864,10 +877,17 @@ mod tests {
 
         let base = View {
             cfg: &cfg, media: None, stats: &stats, agents: &list, voice: None, detail: None, alert: None,
-            repos: None, choices: &choices, clips: &clips, timer: &timer, usage: &limits,
+            repos: None, choices: &choices, clips: &clips, timer: &timer, usage: &limits, ask: None,
             page: 0, hover: None, battery: Some((76, false)), volume: None, expanded: true, tab: 0, now: Local::now(), t: 1.0,
         };
         let on = |t: Tab| View { tab: tab(t), ..base };
+        let answer = Ask {
+            history: vec![(true, "What is Rust?".into())],
+            prompt: "What is Rust?".into(),
+            lines: (0..14).map(|i| format!("answer line {i}")).collect(),
+            ..Default::default()
+        };
+        let empty_ask = Ask::default();
         let cases = [
             ("idle", View { expanded: false, ..base }),
             ("volume", View { expanded: false, volume: Some((0.65, false)), ..base }),
@@ -887,6 +907,9 @@ mod tests {
             ("calendar", on(Tab::Calendar)),
             ("system", on(Tab::System)),
             ("settings", on(Tab::Settings)),
+            ("chat", View { ask: Some(&answer), ..on(Tab::Chat) }),
+            ("research", View { ask: Some(&empty_ask), ..on(Tab::Research) }),
+            ("plan-voice", View { ask: Some(&answer), voice: Some(&review), ..on(Tab::Plan) }),
         ];
         for (name, v) in &cases {
             let (w, h) = target_size(v);
@@ -902,7 +925,15 @@ mod tests {
         assert_eq!(hit(&v, 190.0, 150.0), Some(Hit::PlayPause));
         assert_eq!(hit(&v, 254.0, 150.0), Some(Hit::Next));
         assert_eq!(hit(&v, 190.0, 114.0), Some(Hit::Seek));
-        assert_eq!(hit(&v, 288.0, 200.0), Some(Hit::Tab(7)));
+        assert_eq!(hit(&v, 330.0, 200.0), Some(Hit::Tab(10)));
+        let v = View { ask: Some(&answer), ..on(Tab::Chat) };
+        assert_eq!(hit(&v, 340.0, 20.0), Some(Hit::AskMic));
+        assert_eq!(hit(&v, 250.0, 20.0), Some(Hit::AskClear));
+        assert_eq!(hit(&v, 100.0, 150.0), Some(Hit::AskScroll));
+        let v = View { ask: Some(&empty_ask), ..on(Tab::Chat) };
+        assert_eq!(hit(&v, 100.0, 150.0), None);
+        let v = View { ask: Some(&answer), voice: Some(&review), ..on(Tab::Plan) };
+        assert_eq!(hit(&v, 300.0, 270.0), Some(Hit::VoiceConfirm));
         let v = on(Tab::Agents);
         assert_eq!(hit(&v, 100.0, 60.0), Some(Hit::Agent(0)));
         assert_eq!(hit(&v, 345.0, 58.0), Some(Hit::Mic(0)));
