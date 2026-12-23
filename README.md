@@ -46,10 +46,12 @@ CPU-rendered, no GTK, no Electron, no GPU. About 12 MB of RAM and ~0% CPU while 
 - **Voice requests**: from a card, or from anywhere with `Super+Alt+Space`. Speech is recognized
   on your computer with whisper.cpp, and nothing is sent until you press Send
 - **Usage**: how much of your Claude and Codex limits is left, as reported by Orca
+- **Wake word** (off by default): say "hey island" and the voice panel opens. Also a toggle in Settings
 - **Chat, Research and Plan**: ask Claude by voice and read the answer in the island. Research searches the web
 - **Clipboard history**: your last 10 copied texts, in memory only
 - **Focus timer** that counts down in the pill
 - **Calendar**, **system monitor**, **volume popup**, 8 themes and a toggle for every effect
+- **Tab hints**: hover a dot at the bottom to see what the tab holds
 
 ## Run
 
@@ -57,8 +59,11 @@ CPU-rendered, no GTK, no Electron, no GPU. About 12 MB of RAM and ~0% CPU while 
 git clone https://github.com/joaopaulocsouza/dynamic-island-for-ubuntu
 cd dynamic-island-for-ubuntu
 cargo run --release          # try it
-cargo install --path .       # install to ~/.cargo/bin/dynamic-island
+./install.sh                 # install, add to the app menu, start on every login
 ```
+
+`./install.sh` runs `cargo install --path .` (to `~/.cargo/bin/dynamic-island`), so it also
+rebuilds and restarts a running island. Run it again after you change the code.
 
 Needs X11 or XWayland (Ubuntu's GNOME has it by default). Optional: `pactl` + `wpctl` for the
 volume popup, `curl` for album art served over https, `xclip` for clipboard history.
@@ -75,12 +80,6 @@ To add the global voice shortcut (`Super+Alt+Space`, GNOME):
 dynamic-island --install-shortcut
 ```
 
-To install it, add it to the app menu with its icon, and start it on every login:
-
-```sh
-./install.sh
-```
-
 The Chat, Research and Plan tabs need an Anthropic API key and voice set up (see above):
 
 ```sh
@@ -95,6 +94,8 @@ chmod 600 ~/.config/dynamic-island/anthropic_key
 
 - Hover the island to open it (or click, if "Open on hover" is off).
 - Scroll, or click the dots, to switch tabs: Music, Agents, Chat, Research, Plan, Usage, Clipboard, Timer, Calendar, System, Settings.
+- Hover a dot to see what its tab holds.
+- In Chat, Research and Plan, press **Speak**, say your request, review the text, then **Send**. Scroll a long answer by clicking it.
 - Move the mouse away to close it.
 - Quit with `pkill -x dynamic-island`.
 
@@ -128,9 +129,11 @@ Use the Settings tab (last dot), or edit `~/.config/dynamic-island/config.toml` 
 - `src/data.rs`: media, volume, system stats, battery
 - `src/agents.rs`: running AI agents (Orca CLI + `/proc`)
 - `src/voice.rs`: microphone recording and local speech-to-text
+- `src/wake.rs`: optional wake phrase (loudness gate, then whisper)
 - `src/claude.rs`: Chat, Research and Plan requests to the Claude API (through curl)
 - `src/clipboard.rs`, `src/timer.rs`, `src/shortcut.rs`: clipboard history, focus timer, global shortcut
 - `src/config.rs`: settings file
+- `install.sh`: install, app menu entry, icon and autostart
 
 `cargo test` runs the tests.
 
