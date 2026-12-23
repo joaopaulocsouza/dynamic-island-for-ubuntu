@@ -415,6 +415,16 @@ impl Ui {
                 let dw = if on { 16.0 } else { 6.0 };
                 c.rect(cx - dw / 2.0, th_h - 16.0, dw, 6.0, 3.0, if on { th.text } else { th.dim });
             }
+            // hovering a dot says what the tab holds
+            if let (false, Some(Hit::Tab(i))) = (talking, v.hover) {
+                let tip = tab_tip(TABS[i]);
+                let cx = tw / 2.0 - (TABS.len() - 1) as f32 * 14.0 + i as f32 * 28.0;
+                let w = c.width(tip, 11.5) + 22.0;
+                let (x, y) = ((cx - w / 2.0).clamp(8.0, tw - w - 8.0), th_h - 48.0);
+                c.rect(x, y, w, 24.0, 12.0, th.border);
+                c.rect(x + 1.0, y + 1.0, w - 2.0, 22.0, 11.0, th.bg);
+                c.text_center(tip, x + w / 2.0, y + 16.0, 11.5, th.text);
+            }
         } else if let Some(a) = v.alert {
             screens::alert(&mut c, a, th);
         } else if let Some((vol, muted)) = v.volume {
@@ -452,6 +462,22 @@ impl Ui {
                 c.text_center(&clock, w / 2.0, 23.0, 14.0, th.text);
             }
         }
+    }
+}
+
+fn tab_tip(t: Tab) -> &'static str {
+    match t {
+        Tab::Media => "Music  ·  now playing and controls",
+        Tab::Agents => "Agents  ·  your running AI agents",
+        Tab::Chat => "Chat  ·  talk with Claude by voice",
+        Tab::Research => "Research  ·  look things up on the web",
+        Tab::Plan => "Plan  ·  turn a goal into steps",
+        Tab::Usage => "Usage  ·  Claude and Codex limits",
+        Tab::Clipboard => "Clipboard  ·  your last copied texts",
+        Tab::Timer => "Timer  ·  focus countdown",
+        Tab::Calendar => "Calendar  ·  this month",
+        Tab::System => "System  ·  CPU, RAM, disk, network",
+        Tab::Settings => "Settings  ·  themes and effects",
     }
 }
 
@@ -907,6 +933,7 @@ mod tests {
             ("calendar", on(Tab::Calendar)),
             ("system", on(Tab::System)),
             ("settings", on(Tab::Settings)),
+            ("tip", View { hover: Some(Hit::Tab(2)), ..on(Tab::Media) }),
             ("chat", View { ask: Some(&answer), ..on(Tab::Chat) }),
             ("research", View { ask: Some(&empty_ask), ..on(Tab::Research) }),
             ("plan-voice", View { ask: Some(&answer), voice: Some(&review), ..on(Tab::Plan) }),
